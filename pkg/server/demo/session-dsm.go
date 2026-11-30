@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"session-dsm-grpc-plugin/pkg/client"
 	"session-dsm-grpc-plugin/pkg/constants"
+	"session-dsm-grpc-plugin/pkg/observability"
 	sessiondsm "session-dsm-grpc-plugin/pkg/pb"
 	"session-dsm-grpc-plugin/pkg/utils/envelope"
 	"time"
@@ -27,8 +28,9 @@ type SessionDSM struct {
 }
 
 func (s *SessionDSM) CreateGameSession(ctx context.Context, req *sessiondsm.RequestCreateGameSession) (*sessiondsm.ResponseCreateGameSession, error) {
-	scope := envelope.NewRootScope(ctx, "CreateGameSession", "")
+	scope := envelope.NewRootScope(ctx, "SessionDsm.CreateGameSession", "")
 	defer scope.Finish()
+	scope.SetSession(req.Namespace, req.SessionId)
 	var err error
 
 	responses := &sessiondsm.ResponseCreateGameSession{
@@ -50,8 +52,9 @@ func (s *SessionDSM) CreateGameSession(ctx context.Context, req *sessiondsm.Requ
 }
 
 func (s *SessionDSM) TerminateGameSession(ctx context.Context, req *sessiondsm.RequestTerminateGameSession) (*sessiondsm.ResponseTerminateGameSession, error) {
-	scope := envelope.NewRootScope(ctx, "TerminateGameSession", "")
+	scope := envelope.NewRootScope(ctx, "SessionDsm.TerminateGameSession", "")
 	defer scope.Finish()
+	scope.SetSession(req.Namespace, req.SessionId)
 	var err error
 
 	responses := &sessiondsm.ResponseTerminateGameSession{
@@ -63,17 +66,22 @@ func (s *SessionDSM) TerminateGameSession(ctx context.Context, req *sessiondsm.R
 
 func (s *SessionDSM) CreateGameSessionAsync(ctx context.Context,
 	req *sessiondsm.RequestCreateGameSession) (*sessiondsm.ResponseCreateGameSessionAsync, error) {
-	scope := envelope.NewRootScope(ctx, "CreateGameSessionAsync", "")
+	scope := envelope.NewRootScope(ctx, "SessionDsm.CreateGameSessionAsync", "")
 	defer scope.Finish()
+	scope.SetSession(req.Namespace, req.SessionId)
 
 	responses := &sessiondsm.ResponseCreateGameSessionAsync{
 		Success: true,
 		Message: "success",
 	}
 
+	// Keep the trace but not the request's cancellation: the update outlives the RPC.
+	asyncCtx := observability.DetachContext(scope.Ctx)
+
 	// example for put DS Information after 2 second
 	go func(data *sessiondsm.RequestCreateGameSession) {
-		scopeNew := envelope.NewRootScope(context.Background(), "SendData", "")
+		scopeNew := envelope.NewRootScope(asyncCtx, "SessionDsm.CreateGameSessionAsyncWorker", "")
+		scopeNew.SetSession(data.Namespace, data.SessionId)
 		defer scopeNew.Finish()
 		time.Sleep(2 * time.Second)
 
@@ -95,7 +103,7 @@ func (s *SessionDSM) CreateGameSessionAsync(ctx context.Context,
 			},
 		})
 		if err != nil {
-			scopeNew.Log.Error("Failed to update DS information", "error", err)
+			observability.RecordError(scopeNew.Ctx, err, "Failed to update DS information")
 		}
 	}(req)
 

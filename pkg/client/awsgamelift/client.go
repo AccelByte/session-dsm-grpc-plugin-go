@@ -41,7 +41,7 @@ func New(credential *credentials.Credentials, gameliftRegion string,
 }
 
 func (a *AwsGamelift) CreateGameSession(rootScope *envelope.Scope, fleetAlias, sessionID, sessionData, location string, maxPlayer int) (*GameSessionResult, error) {
-	scope := rootScope.NewChildScope("awsgamelift.CreateGameSession")
+	scope := rootScope.NewChildScope("AwsGamelift.CreateGameSession")
 	defer scope.Finish()
 	sess, err := awsSession.NewSession(&aws.Config{
 		Credentials: a.credential,

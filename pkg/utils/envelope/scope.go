@@ -10,75 +10,110 @@ import (
 	"log/slog"
 	"time"
 
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	oteltrace "go.opentelemetry.io/otel/trace"
 
 	"session-dsm-grpc-plugin/pkg/constants"
+	"session-dsm-grpc-plugin/pkg/observability"
 )
 
 const (
-	abTraceIdLogField       = "abTraceID"
-	serviceName             = "justice-session-service"
 	gitHashField            = "gitHash"
 	versionField            = "serviceVersion"
 	roleSeedingVersionField = "roleSeedingVersion"
 )
 
 // Scope used as the envelope to combine and transport request-related information by the chain of function calls.
+//
+// Spans come from the app's single tracer (observability.Tracer), and Log is bound to the scope's
+// span, so every line written through it carries trace_id and span_id even without a context.
+// Ctx carries the same logger, so observability.RecordError(scope.Ctx, ...) logs through it too.
 type Scope struct {
 	Ctx     context.Context //nolint:containedctx
 	TraceID string
 	span    oteltrace.Span
 	Log     *slog.Logger
+	baseLog *slog.Logger
 }
 
 func ChildScopeFromRemoteScope(ctx context.Context, name string, traceID string) *Scope {
-	tracer := otel.Tracer(serviceName)
-	tracerCtx, span := tracer.Start(ctx, name)
+	tracerCtx, span := observability.Tracer().Start(ctx, name)
+
+	return newScope(tracerCtx, span, traceID, rootLogger(traceID))
+}
+
+// NewRootScope starts a span named name under rootCtx. abTraceID is the AGS X-Ab-TraceID, if the
+// caller has one; it is recorded as ags.trace_id and never replaces the OTel trace ID.
+func NewRootScope(rootCtx context.Context, name string, abTraceID string) *Scope {
+	ctx, span := observability.Tracer().Start(rootCtx, name)
+
+	return newScope(ctx, span, abTraceID, rootLogger(abTraceID))
+}
+
+func rootLogger(abTraceID string) *slog.Logger {
+	logger := slog.Default().With(
+		versionField, constants.VERSION,
+		gitHashField, constants.GIT_HASH,
+		roleSeedingVersionField, constants.ROLE_SEEDING_VERSION,
+	)
+	if abTraceID != "" {
+		logger = logger.With(observability.AttrAGSTraceID, abTraceID)
+	}
+
+	return logger
+}
+
+func newScope(ctx context.Context, span oteltrace.Span, abTraceID string, baseLog *slog.Logger) *Scope {
+	if abTraceID != "" {
+		span.SetAttributes(attribute.String(observability.AttrAGSTraceID, abTraceID))
+	}
+
+	log := slog.New(spanBoundHandler{Handler: baseLog.Handler(), ctx: ctx})
 
 	return &Scope{
-		Ctx:     tracerCtx,
-		TraceID: traceID,
-		span:    span,
-		Log: slog.With(
-			abTraceIdLogField, traceID,
-			versionField, constants.VERSION,
-			gitHashField, constants.GIT_HASH,
-			roleSeedingVersionField, constants.ROLE_SEEDING_VERSION,
-		),
-	}
-}
-
-func NewRootScope(rootCtx context.Context, name string, abTraceID string) *Scope {
-	tracer := otel.Tracer(serviceName)
-	ctx, span := tracer.Start(rootCtx, name)
-	scope := &Scope{
-		Ctx:     ctx,
+		Ctx:     observability.ContextWithLogger(ctx, log),
 		TraceID: abTraceID,
 		span:    span,
-		Log: slog.With(
-			abTraceIdLogField, abTraceID,
-			versionField, constants.VERSION,
-			gitHashField, constants.GIT_HASH,
-			roleSeedingVersionField, constants.ROLE_SEEDING_VERSION,
-		),
+		Log:     log,
+		baseLog: baseLog,
 	}
-
-	return scope
 }
 
-// Finish finishes current scope.
+// spanBoundHandler hands the scope's context to the handler when a record is logged without one
+// (scope.Log.Info rather than InfoContext), so observability's traceHandler can still add
+// trace_id and span_id. A context passed explicitly that carries its own span wins.
+type spanBoundHandler struct {
+	slog.Handler
+	ctx context.Context //nolint:containedctx
+}
+
+func (h spanBoundHandler) Handle(ctx context.Context, r slog.Record) error {
+	if !oteltrace.SpanContextFromContext(ctx).IsValid() {
+		ctx = h.ctx
+	}
+
+	return h.Handler.Handle(ctx, r)
+}
+
+func (h spanBoundHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return spanBoundHandler{Handler: h.Handler.WithAttrs(attrs), ctx: h.ctx}
+}
+
+func (h spanBoundHandler) WithGroup(name string) slog.Handler {
+	return spanBoundHandler{Handler: h.Handler.WithGroup(name), ctx: h.ctx}
+}
+
+// SetSession tags the scope span with the game namespace and session the request targets.
+func (s *Scope) SetSession(namespace, sessionID string) {
+	s.span.SetAttributes(
+		attribute.String(observability.AttrAGSNamespace, namespace),
+		attribute.String(observability.AttrAGSSessionID, sessionID),
+	)
+}
+
 // Finish finishes current scope.
 func (s *Scope) Finish() {
 	s.span.End()
-}
-
-// TraceError records an error and sets the span status with that error so it can be viewed.
-func (s *Scope) TraceError(err error) {
-	s.span.RecordError(err)
-	s.span.SetStatus(codes.Error, err.Error())
 }
 
 // TraceTag sends a tag into tracer.
@@ -98,29 +133,25 @@ func (s *Scope) GetSpanContextString() string {
 
 // NewChildScope creates new child Scope.
 func (s *Scope) NewChildScope(name string) *Scope {
-	tracer := s.span.TracerProvider().Tracer(serviceName)
-	ctx, span := tracer.Start(s.Ctx, name)
+	ctx, span := observability.Tracer().Start(s.Ctx, name)
 
-	return &Scope{
-		Ctx:     ctx,
-		TraceID: s.TraceID,
-		span:    span,
-		Log:     s.Log,
-	}
+	return newScope(ctx, span, "", s.baseLog).withTraceID(s.TraceID)
 }
 
 // NewChildScope creates new child Scope.
 func (s *Scope) NewChildScopeWithTimeout(name string, timeout time.Duration) *Scope {
-	tracer := s.span.TracerProvider().Tracer(serviceName)
 	ctx, _ := context.WithTimeout(s.Ctx, timeout) //nolint:govet
-	ctx, span := tracer.Start(ctx, name)
+	ctx, span := observability.Tracer().Start(ctx, name)
 
-	return &Scope{
-		Ctx:     ctx,
-		TraceID: s.TraceID,
-		span:    span,
-		Log:     s.Log,
-	}
+	return newScope(ctx, span, "", s.baseLog).withTraceID(s.TraceID)
+}
+
+// withTraceID carries the parent's AGS trace ID onto a child without re-tagging the child span:
+// it is already on the root span and in baseLog.
+func (s *Scope) withTraceID(abTraceID string) *Scope {
+	s.TraceID = abTraceID
+
+	return s
 }
 
 func (s Scope) SetName(name string) {
@@ -128,7 +159,6 @@ func (s Scope) SetName(name string) {
 }
 
 // SetAttributes adds attributes onto a span based on the value object type
-// TODO https://accelbyte.atlassian.net/browse/AR-3931
 //
 //nolint:cyclop
 func (s *Scope) SetAttributes(key string, value interface{}) {
@@ -165,5 +195,10 @@ func (s *Scope) TraceEvent(eventMessage string) {
 
 // SetLogger allows for setting a different logger than the default std logger. This is mostly useful for testing.
 func (s *Scope) SetLogger(logger *slog.Logger) {
-	s.Log = logger.With(abTraceIdLogField, s.TraceID)
+	if s.TraceID != "" {
+		logger = logger.With(observability.AttrAGSTraceID, s.TraceID)
+	}
+	s.baseLog = logger
+	s.Log = slog.New(spanBoundHandler{Handler: logger.Handler(), ctx: s.Ctx})
+	s.Ctx = observability.ContextWithLogger(s.Ctx, s.Log)
 }
