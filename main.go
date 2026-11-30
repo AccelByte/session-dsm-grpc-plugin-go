@@ -79,7 +79,9 @@ func main() {
 	logger.Info("starting app server..")
 
 	loggingOptions := []logging.Option{
-		logging.WithLogOnEvents(logging.StartCall, logging.FinishCall, logging.PayloadReceived, logging.PayloadSent),
+		// Payload events are off on purpose: they log full request/response bodies (chat text,
+		// session secrets, user IDs), which must never reach the logs.
+		logging.WithLogOnEvents(logging.StartCall, logging.FinishCall),
 		logging.WithLevels(logging.DefaultClientCodeToLevel),
 		logging.WithDurationField(logging.DurationToDurationField),
 	}

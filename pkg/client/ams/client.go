@@ -129,7 +129,7 @@ func (c *Client) ClaimDS(scope *envelope.Scope, parameters DsClaimParameters) (G
 		scope.Log.Debug("AMS ClaimDS sending PUT request", "url", url)
 		resp, body, err = c.put(scope, url, request)
 		if err != nil {
-			scope.Log.Error("Failed to make claim request", "error", err)
+			scope.Log.Warn("Failed to make claim request", "error", err)
 			return backoff.Permanent(fmt.Errorf("unable to make request to claim DS: %w", err))
 		}
 
@@ -144,14 +144,14 @@ func (c *Client) ClaimDS(scope *envelope.Scope, parameters DsClaimParameters) (G
 				errMsg = "no matching DS available to claim"
 			}
 			errMsg += parseErrorResponse(body)
-			scope.Log.Error(errMsg, "statusCode", resp.StatusCode)
+			scope.Log.Warn(errMsg, "statusCode", resp.StatusCode)
 			return backoff.Permanent(errors.New(errMsg))
 		}
 
 		if resp.StatusCode >= 500 {
 			errMsg := fmt.Sprintf("server error claiming DS (status %d)", resp.StatusCode)
 			errMsg += parseErrorResponse(body)
-			scope.Log.Error(errMsg, "statusCode", resp.StatusCode)
+			scope.Log.Warn(errMsg, "statusCode", resp.StatusCode)
 			return errors.New(errMsg)
 		}
 

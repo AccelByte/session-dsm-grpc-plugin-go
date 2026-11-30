@@ -96,7 +96,7 @@ func New(cfg *config.Config, sessionClient *session.GameSessionService, iamClien
 }
 
 func (g *GCPVM) CreateGameSession(rootScope *envelope.Scope, fleetAlias, sessionID, sessionData, location string, maxPlayer int, namespace string, deployment string) (*sessiondsm.ResponseCreateGameSession, error) {
-	scope := rootScope.NewChildScope("gcpvm.CreateGameSession")
+	scope := rootScope.NewChildScope("GCPVM.CreateGameSession")
 	defer scope.Finish()
 
 	locationGCP, err := mapAWSRegionToGCPRegion(location)
@@ -180,14 +180,14 @@ func (g *GCPVM) CreateGameSession(rootScope *envelope.Scope, fleetAlias, session
 
 	_, err = g.credential.Instances.Insert(g.config.GCPProjectID, zone, instance).Context(scope.Ctx).Do()
 	if err != nil {
-		scope.Log.Error("Failed to create VM instance", "error", err)
+		scope.Log.Warn("Failed to create VM instance", "error", err)
 		return nil, err
 	}
 
 	// Call the Compute Engine API to get the instance details.
 	instance, err = g.credential.Instances.Get(g.config.GCPProjectID, zone, instanceName).Context(scope.Ctx).Do()
 	if err != nil {
-		scope.Log.Error("Failed to get instance details", "error", err)
+		scope.Log.Warn("Failed to get instance details", "error", err)
 		return nil, err
 	}
 
@@ -195,7 +195,7 @@ func (g *GCPVM) CreateGameSession(rootScope *envelope.Scope, fleetAlias, session
 		for i := 0; i < g.config.GCPRetry; i++ {
 			instance, err = g.credential.Instances.Get(g.config.GCPProjectID, zone, instanceName).Context(scope.Ctx).Do()
 			if err != nil {
-				scope.Log.Error("Failed to get instance details", "error", err)
+				scope.Log.Warn("Failed to get instance details", "error", err)
 				return nil, err
 			}
 
@@ -222,7 +222,7 @@ func (g *GCPVM) CreateGameSession(rootScope *envelope.Scope, fleetAlias, session
 			scope.Log.Error("Failed to remove vm", "instance", instanceName, "error", err)
 		}
 
-		scope.Log.Error("Failed to find external IP address for instance", "instance", instanceName)
+		scope.Log.Warn("Failed to find external IP address for instance", "instance", instanceName)
 		return nil, errors.New("failed to find external ip address")
 	}
 
@@ -244,7 +244,7 @@ func (g *GCPVM) CreateGameSession(rootScope *envelope.Scope, fleetAlias, session
 }
 
 func (g *GCPVM) TerminateGameSession(rootScope *envelope.Scope, sessionID, namespace, zone string) (*sessiondsm.ResponseTerminateGameSession, error) {
-	scope := rootScope.NewChildScope("gcpvm.TerminateGameSession")
+	scope := rootScope.NewChildScope("GCPVM.TerminateGameSession")
 	defer scope.Finish()
 	res, err := g.credential.Instances.Delete(g.config.GCPProjectID, zone, getInstanceName(sessionID, namespace)).Context(scope.Ctx).Do()
 	if err != nil {
@@ -269,7 +269,7 @@ func (g *GCPVM) TerminateGameSession(rootScope *envelope.Scope, sessionID, names
 
 func (g *GCPVM) UpdateDSInformation(rootScope *envelope.Scope,
 	request *game_session.AdminUpdateDSInformationParams) error {
-	scope := rootScope.NewChildScope("gcpvm.UpdateDSInformation")
+	scope := rootScope.NewChildScope("GCPVM.UpdateDSInformation")
 	defer scope.Finish()
 
 	return g.sessionClient.AdminUpdateDSInformationShort(request)

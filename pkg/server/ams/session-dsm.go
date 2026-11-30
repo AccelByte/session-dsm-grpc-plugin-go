@@ -8,13 +8,13 @@ import (
 	"context"
 	"fmt"
 	"session-dsm-grpc-plugin/pkg/client/ams"
+	"session-dsm-grpc-plugin/pkg/observability"
 	sessiondsm "session-dsm-grpc-plugin/pkg/pb"
 	"session-dsm-grpc-plugin/pkg/utils/envelope"
 	"strings"
 
 	"github.com/AccelByte/accelbyte-go-sdk/session-sdk/pkg/sessionclient/game_session"
 	"github.com/AccelByte/accelbyte-go-sdk/session-sdk/pkg/sessionclientmodels"
-	oteltrace "go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -41,8 +41,9 @@ type SessionDSM struct {
 
 // CreateGameSession implements synchronous game session creation using AMS
 func (s *SessionDSM) CreateGameSession(ctx context.Context, req *sessiondsm.RequestCreateGameSession) (*sessiondsm.ResponseCreateGameSession, error) {
-	scope := envelope.NewRootScope(ctx, "CreateGameSession", "")
+	scope := envelope.NewRootScope(ctx, "SessionDsm.CreateGameSession", "")
 	defer scope.Finish()
+	scope.SetSession(req.Namespace, req.SessionId)
 
 	scope.Log.Info("Creating game session via AMS",
 		"sessionID", req.SessionId,
@@ -61,16 +62,14 @@ func (s *SessionDSM) CreateGameSession(ctx context.Context, req *sessiondsm.Requ
 
 	// Validate parameters
 	if err := claimParams.Validate(); err != nil {
-		scope.TraceError(err)
-		scope.Log.Error("Invalid claim parameters", "error", err)
+		observability.RecordError(scope.Ctx, err, "Invalid claim parameters")
 		return nil, fmt.Errorf("invalid claim parameters: %w", err)
 	}
 
 	// Claim DS from AMS
 	gameServer, err := s.AMSClient.ClaimDS(scope, claimParams)
 	if err != nil {
-		scope.TraceError(err)
-		scope.Log.Error("Failed to claim DS from AMS", "error", err)
+		observability.RecordError(scope.Ctx, err, "Failed to claim DS from AMS")
 		return nil, fmt.Errorf("failed to claim DS from AMS: %w", err)
 	}
 
@@ -104,8 +103,9 @@ func (s *SessionDSM) CreateGameSession(ctx context.Context, req *sessiondsm.Requ
 // TerminateGameSession implements game session termination
 // Note: AMS doesn't have a direct terminate API - servers are returned to the pool automatically
 func (s *SessionDSM) TerminateGameSession(ctx context.Context, req *sessiondsm.RequestTerminateGameSession) (*sessiondsm.ResponseTerminateGameSession, error) {
-	scope := envelope.NewRootScope(ctx, "TerminateGameSession", "")
+	scope := envelope.NewRootScope(ctx, "SessionDsm.TerminateGameSession", "")
 	defer scope.Finish()
+	scope.SetSession(req.Namespace, req.SessionId)
 
 	scope.Log.Info("Terminating game session",
 		"sessionID", req.SessionId,
@@ -130,8 +130,9 @@ func (s *SessionDSM) TerminateGameSession(ctx context.Context, req *sessiondsm.R
 
 // CreateGameSessionAsync implements asynchronous game session creation using AMS
 func (s *SessionDSM) CreateGameSessionAsync(ctx context.Context, req *sessiondsm.RequestCreateGameSession) (*sessiondsm.ResponseCreateGameSessionAsync, error) {
-	scope := envelope.NewRootScope(ctx, "CreateGameSessionAsync", "")
+	scope := envelope.NewRootScope(ctx, "SessionDsm.CreateGameSessionAsync", "")
 	defer scope.Finish()
+	scope.SetSession(req.Namespace, req.SessionId)
 
 	scope.Log.Info("Creating game session asynchronously via AMS",
 		"sessionID", req.SessionId,
@@ -146,15 +147,15 @@ func (s *SessionDSM) CreateGameSessionAsync(ctx context.Context, req *sessiondsm
 		Message: "Game session creation initiated",
 	}
 
-	// Capture the trace context from the request span before launching the goroutine.
-	// ContextWithRemoteSpanContext propagates the parent trace link without inheriting
-	// the gRPC request context's cancellation, so the async work can outlive the RPC.
-	parentCtx := oteltrace.ContextWithRemoteSpanContext(context.Background(), oteltrace.SpanContextFromContext(scope.Ctx))
+	// Keep the trace but not the gRPC request context's cancellation, so the async work can
+	// outlive the RPC.
+	parentCtx := observability.DetachContext(scope.Ctx)
 
 	// Process DS claim asynchronously
 	go func(requestData *sessiondsm.RequestCreateGameSession) {
-		asyncScope := envelope.NewRootScope(parentCtx, "CreateGameSessionAsync.Worker", "")
+		asyncScope := envelope.NewRootScope(parentCtx, "SessionDsm.CreateGameSessionAsyncWorker", "")
 		defer asyncScope.Finish()
+		asyncScope.SetSession(requestData.Namespace, requestData.SessionId)
 
 		asyncScope.Log.Info("Starting async DS claim", "sessionID", requestData.SessionId)
 
@@ -168,8 +169,7 @@ func (s *SessionDSM) CreateGameSessionAsync(ctx context.Context, req *sessiondsm
 
 		// Validate parameters
 		if err := claimParams.Validate(); err != nil {
-			asyncScope.TraceError(err)
-			asyncScope.Log.Error("Invalid claim parameters", "error", err)
+			observability.RecordError(asyncScope.Ctx, err, "Invalid claim parameters")
 			s.updateDSInformationWithError(asyncScope, requestData.Namespace, requestData.SessionId,
 				fmt.Sprintf("Invalid claim parameters: %v", err))
 			return
@@ -178,8 +178,7 @@ func (s *SessionDSM) CreateGameSessionAsync(ctx context.Context, req *sessiondsm
 		// Claim DS from AMS
 		gameServer, err := s.AMSClient.ClaimDS(asyncScope, claimParams)
 		if err != nil {
-			asyncScope.TraceError(err)
-			asyncScope.Log.Error("Failed to claim DS from AMS", "error", err)
+			observability.RecordError(asyncScope.Ctx, err, "Failed to claim DS from AMS")
 			s.updateDSInformationWithError(asyncScope, requestData.Namespace, requestData.SessionId,
 				fmt.Sprintf("Failed to claim DS: %v", err))
 			return
@@ -224,7 +223,7 @@ func (s *SessionDSM) updateDSInformation(scope *envelope.Scope, namespace, sessi
 	})
 
 	if err != nil {
-		scope.Log.Error("Failed to update DS information", "error", err, "sessionID", sessionID)
+		observability.RecordError(scope.Ctx, err, "Failed to update DS information")
 		return
 	}
 
@@ -248,7 +247,7 @@ func (s *SessionDSM) updateDSInformationWithError(scope *envelope.Scope, namespa
 	})
 
 	if err != nil {
-		scope.Log.Error("Failed to update DS error information", "error", err, "sessionID", sessionID)
+		observability.RecordError(scope.Ctx, err, "Failed to update DS error information")
 	}
 }
 
